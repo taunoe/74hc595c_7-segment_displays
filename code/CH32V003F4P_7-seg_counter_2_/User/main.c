@@ -100,8 +100,10 @@ void SPI_SR_latch(void);
 void update_counter (uint8_t digits[]);
 void update_display (const struct Data *rows);
 void remove_leading_zeros (uint8_t digits[]);
+void IWDG_Init_Config(uint16_t prescaler, uint16_t reload);
 
 
+/************************************************************/
 int main (void) {
     SystemInit();
     NVIC_PriorityGroupConfig (NVIC_PriorityGroup_1);
@@ -110,12 +112,24 @@ int main (void) {
     Delay_Init();
     SysTick_FreeRunning_Init();
 
-
 #if (SDI_PRINT == SDI_PR_OPEN)
     SDI_Printf_Enable();
 #else
     USART_Printf_Init (115200);
 #endif
+
+    // Detect if previous reset was triggered by watchdog
+    if (RCC_GetFlagStatus(RCC_FLAG_IWDGRST) != RESET) {
+        printf("Reset Cause: IWDG Watchdog Timeout\r\n");
+        RCC_ClearFlag();
+    } else {
+        printf("Reset Cause: Power-On / Manual Reset\r\n");
+    }
+
+    // Configure IWDG for ~1.0 second timeout
+    // (64 * 2000) / 128,000 Hz = 1.0 second
+    IWDG_Init_Config(IWDG_Prescaler_64, 2000);
+
 
     // Vali ¨¹ks
     // SR_Init();  // Software ShiftOut
@@ -140,6 +154,12 @@ int main (void) {
         false   // is_time
     };
 
+    struct Aeg wdg_timer = {
+        0,      // last_time
+        4000,  // interval
+        false   // is_time
+    };
+
     struct Data numbridreas = {
         // paremalt vasakule LSB
         // 10 == OFF
@@ -153,6 +173,15 @@ int main (void) {
     while (1) {
         // ajastamine
         uint32_t current_time = micros();
+
+        // Watch Dog Timer reset
+        if (current_time - wdg_timer.last_time >= wdg_timer.interval) {
+            wdg_timer.last_time = current_time;
+            wdg_timer.is_time = true;
+            // Feed (reload) the watchdog before timeout expires
+            IWDG_ReloadCounter();
+            wdg_timer.is_time = false;
+        }
 
         // Counter time
         if (current_time - counter.last_time >= counter.interval) {
@@ -441,3 +470,20 @@ void remove_leading_zeros (uint8_t digits[]) {
     }
 }
 
+/*
+ * Independent Watchdog
+ */
+void IWDG_Init_Config(uint16_t prescaler, uint16_t reload) {
+    // Enable write access to prescaler and reload registers
+    IWDG_WriteAccessCmd(IWDG_WriteAccess_Enable);
+
+    // Set clock divider and reload counter
+    IWDG_SetPrescaler(prescaler);
+    IWDG_SetReload(reload);
+
+    // Load initial counter value
+    IWDG_ReloadCounter();
+
+    // Enable the watchdog timer
+    IWDG_Enable();
+}
